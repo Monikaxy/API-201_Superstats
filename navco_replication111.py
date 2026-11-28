@@ -1,11 +1,16 @@
-"""Reproduce the four findings in the updated NAVCO 2.1 memo.
+"""Reproduce the three findings in the updated NAVCO 2.1 memo.
+
+Finding 1: concessions (including full success) are more common for nonviolent campaigns.
+Finding 2: extreme repression is common for both groups and often co-occurs with concessions.
+Finding 3: the gaps point the same way in 1945–1989 and 1990–2013.
 
 Dependencies: pandas, numpy, xlrd, matplotlib.
 Usage: python navco_replication.py "NAVCO2-1_ForPublication(1).xls"
 You can also run the script without arguments and enter or drag in the workbook.
-Add --ci clustered to draw campaign-clustered intervals in Figure 3.
+Figure 3 and the report table use campaign-clustered intervals by default (as cited in the memo);
+add --ci independent to draw intervals that treat campaign-years as independent.
 Results open in the default browser. Add --no-browser for batch runs.
-Figures follow finding order: concession breakdown, same-year responses, then period gaps.
+Figures follow finding order: Figure 1 (Finding 1), Figure 2 (Finding 2), Figure 3 (Finding 3).
 All rates and interval endpoints in the CSVs are percentages or percentage points.
 """
 
@@ -410,7 +415,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workbook", type=Path, nargs="?", help="Path to the NAVCO workbook")
     parser.add_argument("--outdir", type=Path)
-    parser.add_argument("--ci", choices=("independent", "clustered"), default="independent",
+    parser.add_argument("--ci", choices=("independent", "clustered"), default="clustered",
                         help="Which confidence intervals to draw in Figure 3")
     parser.add_argument("--extra-figure", action=argparse.BooleanOptionalAction, default=True,
                         help="Include Figure 1 for Finding 1 (enabled by default)")
@@ -425,12 +430,12 @@ def main():
     print(f"Workbook: {workbook.resolve()}")
     data = load_sample(workbook)
 
-    # Findings 1–3: Overall concession, extreme repression and same-year overlap.
+    # Findings 1–2: overall concession (Finding 1); extreme repression and same-year overlap (Finding 2).
     overall = pd.DataFrame(compare(data, outcome, label, "Overall")
                            for outcome, label in OUTCOMES.items())
     responses = response_table(data)
 
-    # Finding 4: Compare the same outcomes across both periods and test the change in gaps.
+    # Finding 3: compare the same outcomes across both periods and test the change in gaps.
     early, late = (data.loc[data["period"].eq(period)] for period in PERIODS)
     period_table = pd.DataFrame(
         compare(sample, outcome, label, period)
@@ -446,7 +451,7 @@ def main():
         for outcome, label in OUTCOMES.items()
     )
 
-    # Appendix: change the concession threshold and retain only one year per campaign.
+    # Appendix: stricter concession threshold, one year per campaign, and excluding method switchers.
     last = data.sort_values("year").groupby("id").tail(1)
     sensitivity_rows = [
         compare(data.assign(strict=data["progress"].isin([3, 4])), "strict",
@@ -459,13 +464,35 @@ def main():
         )
     else:
         print("Final-year sensitivity requires campaigns from both resistance groups.")
+    # Drop campaigns whose primary method changed across years (they appear in both groups).
+    switchers = data.groupby("id")["prim_meth"].transform("nunique").gt(1)
+    print(f"Campaigns that switched primary method: {data.loc[switchers, 'id'].nunique()}.")
+    sensitivity_rows.extend(
+        compare(data.loc[~switchers], outcome, label, "Excluding method-switching campaigns")
+        for outcome, label in OUTCOMES.items()
+    )
     sensitivity = pd.DataFrame(sensitivity_rows)
+
+    # Appendix diagnostics: campaign length, campaigns spanning both periods, smallest cell.
+    years_per_campaign = data.groupby("prim_meth").agg(rows=("id", "size"), campaigns=("id", "nunique"))
+    years_per_campaign["mean_years"] = years_per_campaign["rows"] / years_per_campaign["campaigns"]
+    print("Mean campaign-years per campaign (0 = violent, 1 = nonviolent):",
+          years_per_campaign["mean_years"].round(1).to_dict())
+    spans = data.groupby("id")["period"].nunique().gt(1).sum()
+    print(f"Campaigns spanning both periods: {spans}.")
+    cells = [
+        (scope, method, outcome, min(sample[outcome].sum(), (~sample[outcome]).sum()))
+        for scope, frame in [("Overall", data), *zip(PERIODS, (early, late))]
+        for method, sample in frame.groupby("prim_meth")
+        for outcome in OUTCOMES
+    ]
+    print("Smallest with/without-outcome count in main comparisons:", min(cells, key=lambda c: c[3]))
 
     args.outdir.mkdir(parents=True, exist_ok=True)
     exports = [("table_1_overall.csv", "Overall comparison", overall)]
     figures = []
 
-    # Figure 1 supports Finding 1. Finding 2 uses the overall table above.
+    # Figure 1 supports Finding 1 (with the overall table above).
     if args.extra_figure:
         breakdown = concession_breakdown(data)
         exports.append(("figure_1_concession_breakdown.csv", "Concession breakdown", breakdown))
@@ -473,7 +500,7 @@ def main():
         plot_concession_breakdown(breakdown, args.outdir / filename)
         figures.append((filename, "Figure 1. Limited and significant concessions and full success by resistance method."))
 
-    # Figure 2 supports Finding 3, and Figure 3 supports Finding 4.
+    # Figure 2 supports Finding 2, and Figure 3 supports Finding 3.
     filename = "figure_2_responses.png"
     plot_responses(responses, args.outdir / filename)
     figures.append((filename, "Figure 2. Four combinations of government responses in the same campaign-year."))
